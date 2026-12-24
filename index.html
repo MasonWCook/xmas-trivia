@@ -6,6 +6,7 @@
 <title>Christmas Trivia</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/mountains-of-christmas@5/700.css">
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script async src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <style>
 :root{
@@ -398,6 +399,102 @@ function banner(msg){ const b=$('#banner'); b.textContent = msg||''; b.classList
 function ordinal(n){ const s=['th','st','nd','rd'], v=n%100; return n+(s[(v-20)%10]||s[v]||s[0]); }
 function peerLib(){ return window.__MockPeer || window.Peer; }
 
+/* ================= BACKUP CONNECTION =================
+   Phones first try to connect straight to the host. If a network blocks that,
+   messages go through a free public relay instead. The host listens on both. */
+const BROKERS = window.__BROKERS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const topicHost = room => PREFIX + room + '/host';
+const topicPlayer = (room, pid) => PREFIX + room + '/p/' + pid;
+function relayClient(url, onReady, onMsg, onDown){
+  const c = window.mqtt.connect(url, { clean: true, keepalive: 20, connectTimeout: 8000, reconnectPeriod: 3000 });
+  c.on('connect', () => onReady(c));
+  c.on('message', (topic, buf) => { let m; try{ m = JSON.parse(buf.toString()); }catch(e){ return; } if(m && typeof m === 'object') onMsg(m, topic); });
+  c.on('close', () => onDown && onDown());
+  c.on('error', () => {});
+  return c;
+}
+/* ---- host side ---- */
+function hostRelay(){
+  if(!window.mqtt){ clearTimeout(H.relayWait); H.relayWait = setTimeout(hostRelay, 1000); return; }
+  if(H.relayCode === H.code) return;
+  (H.relays || []).forEach(c => { try{ c.end(true); }catch(e){} });
+  H.relayCode = H.code; H.rconns = {};
+  const code = H.code;
+  H.relays = BROKERS.map(url => {
+    const c = relayClient(url,
+      cl => cl.subscribe(topicHost(code), { qos: 1 }, err => { if(!err && H.relayCode === code && !H.ready){ H.ready = true; banner(''); hostRender(H.phase === 'question'); } }),
+      m => hostRelayMsg(c, url, code, m));
+    return c;
+  });
+  if(!H.relaySweep) H.relaySweep = setInterval(() => {
+    for(const k in H.rconns){ const rc = H.rconns[k]; if(Date.now() - rc.seen > 25000) rc.drop(); }
+  }, 5000);
+}
+function hostRelayMsg(client, url, code, m){
+  if(H.relayCode !== code) return;
+  const pid = String(m.pid || '').slice(0, 24), sid = String(m.sid || '').slice(0, 24);
+  if(!/^[a-z0-9]+$/.test(pid) || !sid) return;
+  const key = url + '|' + pid + '|' + sid;
+  const out = d => client.publish(topicPlayer(code, pid), JSON.stringify({ sid, d }), { qos: 1 });
+  let rc = H.rconns[key];
+  if(m.k === 'bye'){ if(rc) rc.drop(); return; }
+  if(!rc){
+    if(m.k !== 'msg' || !m.d || m.d.t !== 'join'){ out({ t: 'rejoin' }); return; }
+    rc = H.rconns[key] = {
+      open: true, seen: 0, send: out,
+      close(){ if(this.open){ out({ t: 'bye' }); this.drop(); } },
+      drop(){ if(!this.open) return; this.open = false; delete H.rconns[key]; hostOnClose(this); }
+    };
+  }
+  rc.seen = Date.now();
+  if(m.k === 'msg') hostOnData(rc, m.d);
+}
+/* ---- player side ---- */
+function playerRelay(){
+  if(P.kicked || P.relay || (P.conn && P.conn.open)) return;
+  if(!window.mqtt){ clearTimeout(P.relayTimer); P.relayTimer = setTimeout(playerRelay, 1000); return; }
+  const url = BROKERS[(P.relayTry = (P.relayTry || 0)) % BROKERS.length];
+  const sid = rid(10), room = P.room, pid = P.pid;
+  let beat = null, tries = 0, done = false;
+  const pub = o => client.publish(topicHost(room), JSON.stringify({ pid, sid, ...o }), { qos: 1 });
+  const join = () => pub({ k: 'msg', d: { t: 'join', pid, name: P.name } });
+  const conn = {
+    open: false,
+    send(d){ pub({ k: 'msg', d }); },
+    close(){ pub({ k: 'bye' }); finish(); }
+  };
+  function finish(){
+    if(done) return; done = true; clearInterval(beat);
+    const was = conn.open; conn.open = false; P.relay = null;
+    setTimeout(() => { try{ client.end(true); }catch(e){} }, 300);
+    if(P.conn === conn) P.conn = null;
+    if(!was) P.relayTry++;
+    if(!P.kicked) scheduleRetry();
+  }
+  const client = relayClient(url, cl => {
+    cl.subscribe(topicPlayer(room, pid), { qos: 1 }, err => {
+      if(err || done) return;
+      join();
+      clearInterval(beat);
+      beat = setInterval(() => {
+        if(conn.open){ pub({ k: 'ping' }); return; }
+        if(P.conn && P.conn.open){ finish(); return; }
+        if(++tries >= 3) finish(); else join();
+      }, 4000);
+    });
+  }, m => {
+    if(done || m.sid !== sid || !m.d) return;
+    if(m.d.t === 'rejoin'){ join(); return; }
+    if(m.d.t === 'bye'){ finish(); return; }
+    if(!conn.open){
+      if(P.conn && P.conn.open){ finish(); return; }
+      conn.open = true; P.conn = conn; P.useRelay = true; P.retry = 0; P.notFound = 0; banner('');
+    }
+    onPlayerData(m.d);
+  }, () => finish());
+  P.relay = conn;
+}
+
 /* ================= QUESTION PARSER ================= */
 function parseQuestions(text){
   const items = [], errors = [];
@@ -508,8 +605,9 @@ function hostStart(resume){
 }
 
 function hostConnect(){
+  hostRelay();
   const Peer = peerLib();
-  if(!Peer){ banner('Could not load the connection library — check your internet and refresh.'); return; }
+  if(!Peer){ if(!window.mqtt) banner('Could not load the connection library — check your internet and refresh.'); return; }
   if(H.peer){ try{ H.peer.destroy(); }catch(e){} }
   const p = new Peer(PREFIX + H.code, { debug: 1 });
   H.peer = p;
@@ -971,8 +1069,10 @@ function renderNameForm(){
 
 function playerConnect(){
   clearTimeout(P.retryTimer);
+  if(P.conn && P.conn.open) return;
   const Peer = peerLib();
-  if(!Peer){ banner('Could not load the connection library — check your internet.'); return; }
+  if(P.useRelay || !Peer){ playerRelay(); return; }
+  if(!P.relayTimer) P.relayTimer = setTimeout(() => { P.relayTimer = null; playerRelay(); }, 5000);
   if(!P.peer || P.peer.destroyed){
     const pr = new Peer({ debug: 1 });
     P.peer = pr;
@@ -998,16 +1098,18 @@ function dial(){
   P.conn = c;
   const to = setTimeout(() => { if(!c.open && P.conn === c){ try{ c.close(); }catch(e){} P.conn = null; scheduleRetry(); } }, 9000);
   c.on('open', () => {
-    clearTimeout(to); P.retry = 0; P.notFound = 0; banner('');
+    clearTimeout(to);
+    if(P.conn !== c){ try{ c.close(); }catch(e){} return; }
+    P.retry = 0; P.notFound = 0; banner('');
     c.send({ t:'join', pid: P.pid, name: P.name });
   });
-  c.on('data', onPlayerData);
+  c.on('data', d => { if(P.conn === c) onPlayerData(d); });
   c.on('close', () => { clearTimeout(to); if(P.conn === c){ P.conn = null; if(!P.kicked) scheduleRetry(); } });
   c.on('error', () => {});
 }
 
 function scheduleRetry(){
-  if(P.kicked) return;
+  if(P.kicked || (P.conn && P.conn.open)) return;
   clearTimeout(P.retryTimer);
   if(P.joined) banner('Reconnecting…');
   const wait = Math.min(1000 * Math.pow(1.6, P.retry++), 8000);
