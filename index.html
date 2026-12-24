@@ -137,6 +137,20 @@ h1.brand{font-family:var(--title);font-size:clamp(44px,8vw,96px);margin:0;color:
 .spin{width:42px;height:42px;border:4px solid var(--line);border-top-color:var(--gold);border-radius:50%;animation:sp 1s linear infinite;margin:0 auto}
 @keyframes sp{to{transform:rotate(360deg)}}
 
+@media (max-height:850px) and (min-width:901px){
+  #host{padding:14px 32px}
+  .stage{gap:14px;padding:8px 0}
+  .qtext{font-size:clamp(26px,3vw,40px)}
+  .opts{gap:12px}
+  .opt{min-height:72px;padding:12px 22px;font-size:clamp(20px,2vw,28px)}
+  .fast{font-size:24px}
+  .brow{padding:9px 20px;font-size:22px}
+  .bh{font-size:42px}
+  .board{gap:7px}
+  .podium{margin-top:0}
+  .pod.p1 .blk{height:160px}.pod.p2 .blk{height:120px}.pod.p3 .blk{height:85px}
+  #host h1.brand{font-size:56px}
+}
 @media (max-width:900px){
   #host{padding:16px}
   .lobby{grid-template-columns:1fr;gap:20px}
