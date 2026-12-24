@@ -402,11 +402,15 @@ function peerLib(){ return window.__MockPeer || window.Peer; }
 /* ================= BACKUP CONNECTION =================
    Phones first try to connect straight to the host. If a network blocks that,
    messages go through a free public relay instead. The host listens on both. */
-const BROKERS = window.__BROKERS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+const BROKERS = window.__BROKERS || [
+  'wss://public:public@public.cloud.shiftr.io', // free public relay, shared demo login
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt'
+];
 const topicHost = room => PREFIX + room + '/host';
 const topicPlayer = (room, pid) => PREFIX + room + '/p/' + pid;
 function relayClient(url, onReady, onMsg, onDown){
-  const c = window.mqtt.connect(url, { clean: true, keepalive: 20, connectTimeout: 8000, reconnectPeriod: 3000 });
+  const c = window.mqtt.connect(url, { clean: true, keepalive: 20, connectTimeout: 5000, reconnectPeriod: 3000 });
   c.on('connect', () => onReady(c));
   c.on('message', (topic, buf) => { let m; try{ m = JSON.parse(buf.toString()); }catch(e){ return; } if(m && typeof m === 'object') onMsg(m, topic); });
   c.on('close', () => onDown && onDown());
@@ -469,7 +473,8 @@ function playerRelay(){
     setTimeout(() => { try{ client.end(true); }catch(e){} }, 300);
     if(P.conn === conn) P.conn = null;
     if(!was) P.relayTry++;
-    if(!P.kicked) scheduleRetry();
+    if(P.kicked) return;
+    if(was) scheduleRetry(); else setTimeout(playerRelay, 400); // try the next relay
   }
   const client = relayClient(url, cl => {
     cl.subscribe(topicPlayer(room, pid), { qos: 1 }, err => {
