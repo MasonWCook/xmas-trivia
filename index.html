@@ -372,7 +372,7 @@ Q: Which of these is NOT one of Santa's reindeer?
 - Donner
 - Comet
 
-# Final Round x2
+# Final Round x3
 Q: Add up every gift in all twelve days of The Twelve Days of Christmas. How many?
 * 364
 - 78
@@ -385,7 +385,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const PREFIX = 'xmastrivia26-';
 const SHAPES = ['▲','◆','●','■'];
-const FIRST_BONUS = 250; // extra points for the first correct answer (doubled in x2 rounds)
+const FIRST_BONUS = 250; // extra points for the first correct answer (multiplied in x2/x3 rounds)
 const LS = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
   set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
